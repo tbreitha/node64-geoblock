@@ -1,0 +1,9 @@
+# /etc/logrotate.d/sperrwatch – copytruncate, damit tail -F weiterliest
+/var/log/proftpd/auth-sperrwatch.log {
+	weekly
+	rotate 4
+	missingok
+	notifempty
+	compress
+	copytruncate
+}

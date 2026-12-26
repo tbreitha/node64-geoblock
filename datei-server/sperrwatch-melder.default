@@ -1,0 +1,6 @@
+# /etc/default/sperrwatch-melder
+# Adresse, unter der node64-sperrwatch die Meldungen annimmt (= SPERR_UDP_BIND in der .env des node64-Servers)
+SPERRWATCH_ZIEL=
+SPERRWATCH_PORT=5149
+# FTP_LOG=/var/log/proftpd/auth-sperrwatch.log
+# SMB_LOG=/var/log/samba.log

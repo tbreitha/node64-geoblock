@@ -1,0 +1,17 @@
+#!/bin/bash
+# sperrwatch-melder – läuft auf dem Datei-Server (hinter node64-Streams) und meldet fehlgeschlagene FTP- und
+# SMB-Anmeldungen per UDP an node64-sperrwatch auf dem node64-Server. Der ordnet sie per conntrack der echten
+# Client-IP zu (der Datei-Server selbst sieht nur die Adresse, mit der node64 ihn erreicht).
+#   F <epoch> <IP> <Port> <Code> <Benutzer>       aus dem proftpd-ExtendedLog (Code 530 = falsches Passwort)
+#   S 0 <IP> <Port> <NT_STATUS> <Benutzer>        aus dem Samba-Log (auth_audit, nur Fehlversuche)
+# Einstellungen: /etc/default/sperrwatch-melder (SPERRWATCH_ZIEL, SPERRWATCH_PORT, FTP_LOG, SMB_LOG)
+[ -r /etc/default/sperrwatch-melder ] && . /etc/default/sperrwatch-melder
+ZIEL=${SPERRWATCH_ZIEL:-} PORT=${SPERRWATCH_PORT:-5149}
+FTP_LOG=${FTP_LOG:-/var/log/proftpd/auth-sperrwatch.log} SMB_LOG=${SMB_LOG:-/var/log/samba.log}
+[ -n "$ZIEL" ] || { echo "sperrwatch-melder: SPERRWATCH_ZIEL fehlt in /etc/default/sperrwatch-melder" >&2; exit 1; }
+AWK=$(command -v mawk || command -v gawk || command -v awk); IA=""; [ "${AWK##*/}" = mawk ] && IA="-W interactive"
+{
+  tail -n0 -F "$FTP_LOG" 2>/dev/null | $AWK $IA '$4 == "530" { print "F " $0; fflush() }' &
+  tail -n0 -F "$SMB_LOG" 2>/dev/null | $AWK $IA -v out=/dev/stdout -f /usr/local/lib/smb-authlog.awk | $AWK $IA '{ print "S " $0; fflush() }' &
+  wait
+} | while IFS= read -r z; do printf '%s\n' "$z" 2>/dev/null > "/dev/udp/$ZIEL/$PORT" || true; logger -t sperrwatch-melder -- "$z"; done

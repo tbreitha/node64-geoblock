@@ -136,7 +136,7 @@ Bisher zeigt der Proxy-Host deiner node64-Oberfläche direkt auf node64. Jetzt s
 
 ---
 
-## Teil 2 – Login-Wächter einschalten (empfohlen)
+## Teil 2 – Sperr-Wächter einschalten (empfohlen)
 
 Er sperrt automatisch IP-Adressen, die mehrfach falsche Passwörter eingeben (z. B. bei Immich, Jellyfin, Vaultwarden).
 
@@ -147,15 +147,16 @@ Er sperrt automatisch IP-Adressen, die mehrfach falsche Passwörter eingeben (z.
    - Speichern.
 3. Prüfen:
    ```bash
-   docker logs node64-loginwatch
+   docker logs node64-sperrwatch
    ```
-   ✅ Es steht dort `5 Regeln, Sperre ab 5 Fehlversuchen in 10 min`.
+   ✅ Es steht dort `6 Regeln, Sperre ab 5 Fehlversuchen in 10 min`.
 
 Test: Bei einem deiner Dienste 5× ein falsches Passwort eingeben (am besten übers Handy ohne WLAN) – im Log
-erscheint `SPERRE angefordert`, und die IP taucht in node64 unter den Sperren auf.
+erscheint `SPERRE angefordert` und `FIREWALL-SPERRE`; `docker exec node64-sperrwatch sperren-liste` zeigt die IP,
+`docker exec node64-sperrwatch entsperren <IP>` hebt die Sperre wieder auf.
 
 > Achtung: Das sperrt dann auch dich selbst (von dieser IP). Im Heimnetz (WLAN) passiert das nicht –
-> private Adressen sperrt node64 nie.
+> private Adressen werden nie gesperrt.
 
 ---
 

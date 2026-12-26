@@ -1,0 +1,11 @@
+[Unit]
+Description=FTP/SMB-Fehlanmeldungen an node64-sperrwatch melden
+After=network-online.target proftpd.service smbd.service
+
+[Service]
+ExecStart=/usr/local/sbin/sperrwatch-melder
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

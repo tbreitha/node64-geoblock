@@ -1,8 +1,9 @@
-# node64-geoblock – Ländersperre, Login-Wächter und Speedtest für node64
+# node64-geoblock – Ländersperre, Sperr-Wächter und Speedtest für node64
 
 Ein Zusatz-Stack für den Reverse-Proxy **node64** (PROXY64): eine Oberfläche, mit der sich die Ländersperre
-**aller Proxy-Hosts und Streams auf einmal** setzen lässt, eine **AS-Sperre**, ein **Login-Wächter**, der
-Brute-Force-Versuche auf Dienste hinter dem Proxy erkennt, und eine **Speedtest-Seite** mit mehreren Messstellen –
+**aller Proxy-Hosts und Streams auf einmal** setzen lässt, eine **AS-Sperre**, einen **Sperr-Wächter**, der
+Brute-Force-Versuche auf Web-Dienste hinter dem Proxy und auf FTP/SMB hinter node64-Streams erkennt und sperrt,
+und eine **Speedtest-Seite** mit mehreren Messstellen –
 alles direkt im node64-Menü.
 
 > **Wichtig:** **node64** (mit PROXY64, Honeypot64 und Monitor64) ist ein Projekt von **Dennis Schröder** /
@@ -14,7 +15,7 @@ alles direkt im node64-Menü.
 > **Neu hier?** Die [Anleitung für Einsteiger](ANLEITUNG.md) führt Schritt für Schritt durch die Einrichtung.
 
 *Add-on stack for the node64 reverse proxy: bulk country blocking for all proxy hosts and streams, AS blocking,
-a login watcher that turns failed logins on proxied apps into node64 bans, and a multi-location speed test page,
+a ban watcher that turns failed logins on proxied apps and on FTP/SMB behind node64 streams (with the real client IP) into firewall bans, and a multi-location speed test page,
 all integrated into the node64 menu. Documentation in German.*
 
 *node64 is a project by Dennis Schröder / [ipv64.net](https://ipv64.net); this repository is only an unofficial
@@ -26,7 +27,8 @@ Browser ──► node64 (Proxy-Host der Oberfläche) ──► node64-geoblock 
                                                         ├──► node64-API (je Node, Key bleibt im Container)
                                                         ├──► RIPEstat (Netze einer AS-Nummer)
                                                         └──► node64-speedtest (eine oder mehrere Messstellen)
-node64 access.log ──► node64-loginwatch ──► proxy64-logins.log ──► Honeypot64 Log-Sensor ──► Sperre
+node64 access.log ──► node64-sperrwatch ──► Firewall-Sperre (+ proxy64-logins.log ──► Honeypot64 Log-Sensor)
+Datei-Server (proftpd/Samba) ──UDP──► node64-sperrwatch ◄── conntrack (echte Client-IP) ──► Firewall-Sperre FTP/SMB
 ```
 
 ## Bestandteile
@@ -34,14 +36,16 @@ node64 access.log ──► node64-loginwatch ──► proxy64-logins.log ─�
 | Dienst | Image | Aufgabe |
 |---|---|---|
 | `node64-geoblock` | `nginx:1.27-alpine` | Oberfläche *Ländersperre* und *Speedtest*, reicht die node64-Oberfläche durch und fügt die Menüpunkte ein |
-| `node64-loginwatch` | `busybox` | zählt fehlgeschlagene Logins im Zugriffs-Log und lässt node64 die IP sperren |
+| `node64-sperrwatch` | `alpine` (lokal gebaut) | Sperr-Wächter: fehlgeschlagene Web-Logins aus dem Zugriffs-Log und FTP/SMB-Fehlversuche (echte IP per conntrack) → Firewall-Sperre |
+| [`datei-server/`](datei-server/) | – | Melder für den Datei-Server (proftpd/Samba) hinter node64-Streams |
 | `node64-speedtest` | `alpine` | Speedtest (Ookla-CLI) nach Zeitplan, liefert die Ergebnisse an die Speedtest-Seite |
 | `node64-speedtest-tunnel` | `busybox` | optional: Ergebnisse zusätzlich über eine Tunnel-Adresse ausliefern |
 | [`speedtest/`](speedtest/) | `alpine` | eigenständige Messstelle für weitere Server oder Netze |
 | [`speedtest-vpn/`](speedtest-vpn/) | `alpine` + `busybox` | Messstelle, die durch einen VPN-Container (z. B. Gluetun) misst, mit eigenem Webserver |
 | [`auth-proxy/`](auth-proxy/) | `oauth2-proxy` | optional: Anmeldung über Pocket ID (OIDC) für beliebige node64-Proxy-Hosts |
 
-Kein eigenes Image: Alles ist Shell-Skript in der `compose.yaml` und läuft auf amd64 und arm64.
+Kein fertiges Image nötig: Alles ist Shell-Skript in der `compose.yaml` (sperrwatch baut beim ersten Start ein kleines
+alpine-Image mit conntrack/iptables) und läuft auf amd64 und arm64.
 
 ## Funktionen
 
@@ -58,12 +62,17 @@ Kein eigenes Image: Alles ist Shell-Skript in der `compose.yaml` und läuft auf 
 - Private Netze, CGNAT und die Freigabeliste von node64 werden nie gesperrt.
 - Hell/Dunkel folgt der node64-Oberfläche.
 
-**Login-Wächter** (`node64-loginwatch`)
-- Liest das Zugriffs-Log von PROXY64 mit und erkennt Fehlversuche, u. a. für Immich, Emby/Jellyfin, Vaultwarden,
-  Proxmox/PBS, Password Pusher (und andere Apps mit `/users/sign_in`, Status 422) sowie allgemein POST-Anfragen auf Login-/Auth-/Token-Pfade mit 401/403.
-- Ab `LOGIN_MAX` Fehlversuchen in `LOGIN_FENSTER_MIN` Minuten schreibt er Zeilen in ein Log, das der
-  **Honeypot64-Log-Sensor** von node64 liest – dessen Brute-Force-Regel schlägt sofort an und node64 sperrt die IP.
-- Kein Netz (`network_mode: none`), läuft als unprivilegierter Benutzer, greift nicht in node64 ein.
+**Sperr-Wächter** (`node64-sperrwatch`, ein Container für alles; früher `node64-loginwatch`)
+- *Web-Logins:* Liest das Zugriffs-Log von PROXY64 mit und erkennt Fehlversuche, u. a. für Immich, Emby/Jellyfin,
+  Vaultwarden, Proxmox/PBS, Password Pusher (und andere Apps mit `/users/sign_in`, Status 422) sowie allgemein
+  POST-Anfragen auf Login-/Auth-/Token-Pfade mit 401/403. Ab `LOGIN_MAX` Fehlversuchen in `LOGIN_FENSTER_MIN`
+  Minuten sperrt er die IP selbst in der Firewall (alle Docker-Ports des Servers, `LOGIN_SPERRE_STD` Stunden) und
+  meldet sie zusätzlich dem **Honeypot64-Log-Sensor** von node64.
+- *FTP/SMB hinter node64-Streams:* siehe [Passwortsperre für FTP und SMB](#passwortsperre-für-ftp-und-smb-datei-server).
+- Sperren stehen in `DOCKER-USER` (iptables/ip6tables), laufen von selbst ab und überstehen Neustarts
+  (`SPERRWATCH_DATA/sperren.txt`). Private IPs und `SPERR_AUSNAHMEN` werden nie gesperrt.
+- Befehle: `docker exec node64-sperrwatch sperren-liste` und `docker exec node64-sperrwatch entsperren <IP>`.
+- Braucht `network_mode: host` und `NET_ADMIN` (Firewall, conntrack), alle anderen Rechte sind abgegeben.
 
 **Speedtest** (`/geoblock/speedtest/`)
 - Messung nach Zeitplan (Minute und Abstand in Stunden einstellbar), Knopf „Jetzt messen“.
@@ -75,7 +84,7 @@ Kein eigenes Image: Alles ist Shell-Skript in der `compose.yaml` und läuft auf 
 
 - **node64** läuft in Docker; der Name seines Docker-Netzes ist bekannt (`docker network ls`).
 - Ein **API-Key** je Node (node64 → Einstellungen → API).
-- Für den Login-Wächter: In PROXY64 das Zugriffs-Log als Datei einschalten
+- Für den Sperr-Wächter: In PROXY64 das Zugriffs-Log als Datei einschalten
   (*PROXY64 → Log → „Zugriffs-Log als Datei“*), es liegt dann unter `<node64-Daten>/cdn64/access.log`.
 
 ## Einrichtung
@@ -85,7 +94,7 @@ Kein eigenes Image: Alles ist Shell-Skript in der `compose.yaml` und läuft auf 
    git clone https://github.com/tbreitha/node64-geoblock.git && cd node64-geoblock
    chmod 600 .env
    ```
-   In der beiliegenden `.env` mindestens `NODE64_NETWORK`, `NODE1_URL` und `NODE1_KEY` eintragen, für den Login-Wächter
+   In der beiliegenden `.env` mindestens `NODE64_NETWORK`, `NODE1_URL` und `NODE1_KEY` eintragen, für den Sperr-Wächter
    `NODE64_DATA` (Datenordner von node64 auf dem Host). Alle Einstellungen sind in der Datei erklärt.
 
 2. Starten:
@@ -96,8 +105,8 @@ Kein eigenes Image: Alles ist Shell-Skript in der `compose.yaml` und läuft auf 
 
 3. **In node64 einbinden** – siehe [In node64 einbinden](#in-node64-einbinden-menüpunkte-einfügen) unten.
 
-4. **Login-Wächter mit node64 verbinden:** *Honeypot64 → Einstellungen → Log-Sensor*, Datei
-   `/data/logs/proxy64-logins.log`, Format **nginx**. Prüfen: `docker logs node64-loginwatch` zeigt die Regeln
+4. **Sperr-Wächter mit node64 verbinden:** *Honeypot64 → Einstellungen → Log-Sensor*, Datei
+   `/data/logs/proxy64-logins.log`, Format **nginx**. Prüfen: `docker logs node64-sperrwatch` zeigt die Regeln
    und jeden erkannten Fehlversuch.
 
 ## In node64 einbinden (Menüpunkte einfügen)
@@ -299,7 +308,7 @@ Hinweise:
 - Wer mehrere Domains mit getrennten Cookies schützt (z. B. eine zweite Domain), startet eine **zweite Instanz**
   mit anderem Containernamen, eigener `COOKIE_DOMAIN`/`REDIRECT_URL` und eigener Zugriffsliste.
 - Pocket ID selbst darf **nicht** hinter dieser Zugriffsliste stehen, ebenso wenig `auth.example.com`.
-- Die Regel „Alle Logins“ des Login-Wächters sollte den eigenen Anmelde-Host ausnehmen
+- Die Regel „Alle Logins“ des Sperr-Wächters sollte den eigenen Anmelde-Host ausnehmen
   (`LOGIN_AUSNAHMEN=!auth.example.com`), sonst können Anfragen an den Anmelde-Host als Fehlversuche zählen.
 
 ## Einstellungen
@@ -312,9 +321,16 @@ Alle Einstellungen stehen in der `.env` – die `compose.yaml` muss nicht angepa
 | `NODE1_NAME` / `_URL` / `_KEY` / `_HOST` | Node 1: Name, API-Adresse, API-Key, Hostname der Oberfläche; weitere Nodes `NODE2_…` bis `NODE6_…` |
 | `INJECT_MENU` | `true` = node64-Oberfläche durchreichen und Menüpunkte einfügen |
 | `NODE64_UI_UPSTREAM` | durchgereichte Oberfläche (leer = `NODE1_URL`) |
-| `NODE64_DATA` | Datenordner von node64 auf dem Host (für den Login-Wächter) |
+| `NODE64_DATA` | Datenordner von node64 auf dem Host (für den Sperr-Wächter) |
 | `LOGIN_MAX` / `LOGIN_FENSTER_MIN` | Sperre ab so vielen Fehlversuchen in so vielen Minuten (Standard 5 in 10) |
 | `LOGIN_AUSNAHMEN` | Hosts für die Regel „Alle Logins“, z. B. `!auth.example.com` (eigener SSO-Anbieter) |
+| `LOGIN_SPERRE_STD` | Dauer der Firewall-Sperre nach Web-Fehlversuchen in Stunden (Standard 720) |
+| `SPERRWATCH_DATA` | Ordner für die gemerkten Sperren (`sperren.txt`) |
+| `SPERR_MAX` / `SPERR_FENSTER_MIN` / `SPERR_STD` | FTP/SMB: Sperre ab so vielen Fehlversuchen in so vielen Minuten, Dauer in Stunden (Standard 3 in 1440, 168 h) |
+| `SPERR_ZIEL` / `SPERR_DIENSTE` / `SPERR_PORTS` | Datei-Server hinter den Streams, Stream-Port=Ziel-Port, zu sperrende Ports |
+| `SPERR_TUNNEL` | Adresse (Anfang), mit der node64-Verbindungen beim Datei-Server ankommen |
+| `SPERR_UDP_BIND` / `SPERR_UDP_PORT` / `SPERR_MELDER` | Empfang der Meldungen des Datei-Servers (leer = aus), nur von `SPERR_MELDER` |
+| `SPERR_AUSNAHMEN` | IPs, die nie gesperrt werden (z. B. eigene Server), Leerzeichen-getrennt |
 | `SPEEDTEST_QUELLEN` | Messstellen der Speedtest-Seite: `id\|Name\|URL;…` |
 | `SPEEDTEST_DATA` | Datenordner des Speedtests auf dem Host |
 | `SPEEDTEST_MINUTE` / `SPEEDTEST_STUNDEN` / `SPEEDTEST_TAGE` | Zeitplan und Aufbewahrung |
@@ -322,6 +338,35 @@ Alle Einstellungen stehen in der `.env` – die `compose.yaml` muss nicht angepa
 | `COMPOSE_PROFILES=tunnel` + `SPEEDTEST_TUNNEL_IF` / `_IP` / `_PORT` | optionaler Tunnel-Webserver |
 
 Die Login-Regeln selbst (`LOGIN_RULES`) stehen kommentiert in der `compose.yaml` und lassen sich dort erweitern.
+
+## Passwortsperre für FTP und SMB (`datei-server/`)
+
+Liegen FTP- oder SMB-Server hinter einem **node64-Stream** (z. B. über einen Tunnel ins Heimnetz), sieht der Server
+nur die Adresse, mit der node64 ihn erreicht – fail2ban auf dem Server würde damit **alle** Nutzer gemeinsam sperren.
+node64-sperrwatch holt die **echte Client-IP**:
+
+1. Docker leitet den Stream-Port per DNAT an node64 weiter; conntrack auf dem node64-Server sieht die echte IP.
+   Kurz danach baut node64 die Verbindung zum Datei-Server auf – deren Antwortrichtung verrät den Quell-Port,
+   den der Datei-Server sieht. sperrwatch verknüpft beides (der Reihe nach, mehrdeutige Fälle zählen nicht).
+2. Auf dem Datei-Server meldet [`datei-server/sperrwatch-melder`](datei-server/) jede fehlgeschlagene Anmeldung
+   (proftpd: Antwort 530, Samba: `auth_audit`) mit Quell-Port per UDP an sperrwatch.
+3. Ab `SPERR_MAX` Fehlversuchen in `SPERR_FENSTER_MIN` Minuten sperrt sperrwatch die echte IP für `SPERR_PORTS`.
+
+**Einrichtung auf dem Datei-Server** (Debian/Ubuntu, als root):
+```bash
+install -m 755 datei-server/sperrwatch-melder /usr/local/sbin/
+install -m 644 datei-server/smb-authlog.awk /usr/local/lib/
+install -m 644 datei-server/sperrwatch-melder.default /etc/default/sperrwatch-melder   # SPERRWATCH_ZIEL eintragen
+install -m 644 datei-server/proftpd-sperrwatch.conf /etc/proftpd/conf.d/sperrwatch.conf
+install -m 644 datei-server/logrotate-sperrwatch /etc/logrotate.d/sperrwatch
+install -m 644 datei-server/sperrwatch-melder.service /etc/systemd/system/
+systemctl reload proftpd && systemctl daemon-reload && systemctl enable --now sperrwatch-melder
+```
+Samba muss Anmeldungen protokollieren: `log level = 1 auth_audit:3` (oder höher) und `log file = /var/log/samba.log`
+in `[global]`. Auf dem node64-Server in der `.env` `SPERR_ZIEL`, `SPERR_TUNNEL`, `SPERR_UDP_BIND` und
+`SPERR_MELDER` setzen und den UDP-Port in der Firewall nur für den Datei-Server öffnen, z. B.
+`ufw allow in on wg0 from <Datei-Server> to <SPERR_UDP_BIND> port 5149 proto udp`.
+Test: `docker logs node64-sperrwatch` zeigt jeden Fehlversuch mit echter IP.
 
 ## Hinweise
 
