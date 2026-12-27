@@ -1710,7 +1710,7 @@ services:
             if (system("sperren " ip " " bis) == 0) melde(sprintf("SPERRE: %s für %d h (FTP/SMB) bis %s", ip, std, strftime("%d.%m.%Y %H:%M", bis)))
             else melde("SPERRE FEHLGESCHLAGEN: " ip) } }
         $$1 == "C" {
-          ts = $$2; gsub(/[\[\]]/, "", ts); delete V; delete N
+          ts = $$2; gsub(/\[|\]/, "", ts); ts += 0; delete V; delete N
           for (i = 3; i <= NF; i++) if (split($$i, kv, "=") == 2 && kv[1] ~ /^(src|dst|sport|dport)$$/) V[kv[1] (++N[kv[1]])] = kv[2]
           d = V["dport1"]
           if (V["dst1"] == ziel && (d in Zp)) {                   # node64 → Datei-Server: Tunnel-Port = Antwort-Zielport
