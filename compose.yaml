@@ -1525,12 +1525,12 @@ services:
 
   # node64-sperrwatch – EIN Container für alle Sperr-Wächter:
   #   Teil 1 = Login-Erkennung für Web-Dienste hinter PROXY64 (früher eigener Container node64-loginwatch).
-  #   Teil 2 = Passwortsperre für Datei-Dienste hinter node64-Streams, z. B. FTP (21) und SMB (845 → 445).
+  #   Teil 2 = Passwortsperre für Datei-Dienste hinter node64-Streams, z. B. FTP (21), SFTP (22 → 2222) und SMB (845 → 445).
   #     Hinter einem Stream sieht der Datei-Server nur die Adresse, mit der node64 ihn erreicht (z. B. eine Tunnel-IP).
   #     Die echte IP kommt aus conntrack auf diesem Server: eingehend Client → Stream-Port (Docker-DNAT zu node64),
   #     kurz danach node64 → SPERR_ZIEL; die Antwortrichtung verrät den Quell-Port, den der Datei-Server sieht.
   #     Zuordnung der Reihe nach (≤ SPERR_PAAR_SEK); sind gleichzeitig mehrere IPs offen → mehrdeutig, zählt nicht.
-  #     Fehlversuche meldet der Datei-Server per UDP (datei-server/sperrwatch-melder: proftpd ExtendedLog 530 und
+  #     Fehlversuche meldet der Datei-Server per UDP (datei-server/sperrwatch-melder: proftpd ExtendedLog 530 – bei SFTP mit Zusatzspalte „sftp“ – und
   #     Samba auth_audit) an SPERR_UDP_BIND:SPERR_UDP_PORT; angenommen wird nur von SPERR_MELDER.
   #     Ab SPERR_MAX Fehlversuchen in SPERR_FENSTER_MIN min: DROP in DOCKER-USER (iptables/ip6tables) für SPERR_PORTS,
   #     SPERR_STD Stunden (Kommentar „sperrwatch bis=<epoch>“, läuft von selbst ab).
@@ -1606,7 +1606,7 @@ services:
         done
         [ -f /zustand/sperren.txt ] && { grep -v -F -- "$$1 " /zustand/sperren.txt > /zustand/sperren.neu || true; mv /zustand/sperren.neu /zustand/sperren.txt; }
         EOS
-        # sperren <IP> <bis-epoch> [datei|web]: datei = nur SPERR_PORTS (FTP/SMB), web = alles, was Docker auf diesem Server weiterleitet
+        # sperren <IP> <bis-epoch> [datei|web]: datei = nur SPERR_PORTS (FTP/SFTP/SMB), web = alles, was Docker auf diesem Server weiterleitet
         cat > /usr/local/bin/sperren <<'EOS'
         #!/bin/sh
         ip=$$1 bis=$$2 art=$${3:-datei}; case $$ip in *:*) t=ip6tables ;; *) t=iptables ;; esac
@@ -1683,7 +1683,7 @@ services:
                 [ -n "$$b" ] && [ "$$b" -le "$$now" ] && eval "$$t $$(echo "$$r" | sed 's/^-A /-D /')" && echo "Sperre abgelaufen: $$r" >&2
               done
             done; sleep 60; done ) &
-        echo "node64-sperrwatch: FTP/SMB-Sperre ab $$SPERR_MAX Fehlversuchen in $$SPERR_FENSTER_MIN min für $$SPERR_STD h, Ports $$SPERR_PORTS, Dienste $$SPERR_DIENSTE → $$SPERR_ZIEL" >&2
+        echo "node64-sperrwatch: FTP/SFTP/SMB-Sperre ab $$SPERR_MAX Fehlversuchen in $$SPERR_FENSTER_MIN min für $$SPERR_STD h, Ports $$SPERR_PORTS, Dienste $$SPERR_DIENSTE → $$SPERR_ZIEL" >&2
         touch /tmp/leer
         ( {
           conntrack -E -e NEW -p tcp -o timestamp -f ipv4 2>/dev/null | awk '{ print "C " $$0; fflush() }' &
@@ -1707,7 +1707,7 @@ services:
           Z[ip] = neu " " t; k++
           melde(sprintf("Fehlversuch %s: %s (Benutzer %s) %d/%d in %d min", art, ip, u, k, max, fen))
           if (k >= max) { bis = t + std * 3600; delete Z[ip]
-            if (system("sperren " ip " " bis) == 0) melde(sprintf("SPERRE: %s für %d h (FTP/SMB) bis %s", ip, std, strftime("%d.%m.%Y %H:%M", bis)))
+            if (system("sperren " ip " " bis) == 0) melde(sprintf("SPERRE: %s für %d h (FTP/SFTP/SMB) bis %s", ip, std, strftime("%d.%m.%Y %H:%M", bis)))
             else melde("SPERRE FEHLGESCHLAGEN: " ip) } }
         $$1 == "C" {
           ts = $$2; gsub(/\[|\]/, "", ts); ts += 0; delete V; delete N
@@ -1722,7 +1722,7 @@ services:
             next }
           if ((d in L) && !priv(V["src1"]) && V["src2"] != V["dst1"]) { Q[d, QT[d], "t"] = ts; Q[d, QT[d], "ip"] = V["src1"]; QT[d]++ }   # Client → node64 (DNAT)
           next }
-        $$1 == "F" && $$5 == "530" && index($$3, tun) == 1 { fehl(21, $$4, $$6, "FTP"); next }
+        $$1 == "F" && $$5 == "530" && index($$3, tun) == 1 { if ($$7 == "sftp") fehl(2222, $$4, $$6, "SFTP"); else fehl(21, $$4, $$6, "FTP"); next }
         $$1 == "S" && index($$3, tun) == 1 { fehl(445, $$4, $$6 " " $$5, "SMB"); next }' ) &
         p2=$$!
         while kill -0 $$p1 2>/dev/null && kill -0 $$p2 2>/dev/null; do sleep 30; done

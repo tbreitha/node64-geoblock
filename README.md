@@ -68,7 +68,7 @@ alpine-Image mit conntrack/iptables) und läuft auf amd64 und arm64.
   POST-Anfragen auf Login-/Auth-/Token-Pfade mit 401/403. Ab `LOGIN_MAX` Fehlversuchen in `LOGIN_FENSTER_MIN`
   Minuten sperrt er die IP selbst in der Firewall (alle Docker-Ports des Servers, `LOGIN_SPERRE_STD` Stunden) und
   meldet sie zusätzlich dem **Honeypot64-Log-Sensor** von node64.
-- *FTP/SMB hinter node64-Streams:* siehe [Passwortsperre für FTP und SMB](#passwortsperre-für-ftp-und-smb-datei-server).
+- *FTP/SFTP/SMB hinter node64-Streams:* siehe [Passwortsperre für FTP, SFTP und SMB](#passwortsperre-für-ftp-sftp-und-smb-datei-server).
 - Sperren stehen in `DOCKER-USER` (iptables/ip6tables), laufen von selbst ab und überstehen Neustarts
   (`SPERRWATCH_DATA/sperren.txt`). Private IPs und `SPERR_AUSNAHMEN` werden nie gesperrt.
 - Befehle: `docker exec node64-sperrwatch sperren-liste` und `docker exec node64-sperrwatch entsperren <IP>`.
@@ -339,7 +339,7 @@ Alle Einstellungen stehen in der `.env` – die `compose.yaml` muss nicht angepa
 
 Die Login-Regeln selbst (`LOGIN_RULES`) stehen kommentiert in der `compose.yaml` und lassen sich dort erweitern.
 
-## Passwortsperre für FTP und SMB (`datei-server/`)
+## Passwortsperre für FTP, SFTP und SMB (`datei-server/`)
 
 Liegen FTP- oder SMB-Server hinter einem **node64-Stream** (z. B. über einen Tunnel ins Heimnetz), sieht der Server
 nur die Adresse, mit der node64 ihn erreicht – fail2ban auf dem Server würde damit **alle** Nutzer gemeinsam sperren.
@@ -367,6 +367,11 @@ in `[global]`. Auf dem node64-Server in der `.env` `SPERR_ZIEL`, `SPERR_TUNNEL`,
 `SPERR_MELDER` setzen und den UDP-Port in der Firewall nur für den Datei-Server öffnen, z. B.
 `ufw allow in on wg0 from <Datei-Server> to <SPERR_UDP_BIND> port 5149 proto udp`.
 Test: `docker logs node64-sperrwatch` zeigt jeden Fehlversuch mit echter IP.
+
+**SFTP** (proftpd `mod_sftp`): Beispiel in [`datei-server/proftpd-sftp.conf`](datei-server/proftpd-sftp.conf).
+proftpd lauscht intern z. B. auf 2222, der node64-Stream nimmt Port 22 an. Fehlversuche landen im selben Log mit
+Zusatzspalte `sftp`; sperrwatch zählt sie, wenn `SPERR_DIENSTE` den Eintrag `22=2222` und `SPERR_PORTS` den Port 22
+enthält. Eine Sperre gilt immer für alle `SPERR_PORTS` zusammen.
 
 ## Hinweise
 
