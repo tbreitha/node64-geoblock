@@ -18,6 +18,8 @@ services:
       SPEEDTEST_QUELLEN: "${SPEEDTEST_QUELLEN:-lokal|Dieser Server|http://node64-speedtest:8080}"
     networks:
       - node64
+    volumes:
+      - ${SPERRWATCH_DATA:-/docker/node64-sperrwatch}:/sperrwatch   # schreibt node64-sperren.txt für node64-sperrwatch (Kopplung)
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -1520,6 +1522,15 @@ services:
         echo "{\"ui\":\"$${UI%/}\",\"nodes\":$$JSON]}" > "$$D/nodes.json"
         [ "$$n" -gt 0 ] || echo "node64-geoblock: WARNUNG - keine Node in der .env (NODE1_NAME/NODE1_URL/NODE1_KEY)" >&2
         nginx -t
+        # Kopplung mit node64-sperrwatch: aktuelle node64-Sperrliste (nur IPs, Node 1) jede Minute als Datei ablegen
+        if [ -n "$${NODE1_URL:-}" ] && [ -n "$${NODE1_KEY:-}" ] && [ -d /sperrwatch ]; then
+          ( while :; do
+              if curl -sf -m 20 -H "Authorization: Bearer $$NODE1_KEY" "$${NODE1_URL%/}/api/cdn64/honeypot" -o /tmp/hp.json 2>/dev/null && grep -q '"blocks":' /tmp/hp.json; then
+                sed 's/.*"blocks":\[\([^]]*\)\].*/\1/' /tmp/hp.json | grep -o '"ip":"[^"]*"' | cut -d'"' -f4 | sort -u > /sperrwatch/node64-sperren.neu
+                mv /sperrwatch/node64-sperren.neu /sperrwatch/node64-sperren.txt
+              fi; sleep 60; done ) &
+          echo "node64-geoblock: node64-Sperrliste für node64-sperrwatch wird jede Minute abgelegt" >&2
+        fi
         echo "node64-geoblock: bereit unter /geoblock/" >&2
         exec nginx -g 'daemon off;'
 
@@ -1535,6 +1546,8 @@ services:
   #     Ab SPERR_MAX Fehlversuchen in SPERR_FENSTER_MIN min: DROP in DOCKER-USER (iptables/ip6tables) für SPERR_PORTS,
   #     SPERR_STD Stunden (Kommentar „sperrwatch bis=<epoch>“, läuft von selbst ab).
   #   Alle Sperren stehen zusätzlich in <Daten>/sperren.txt und werden nach einem Neustart wieder gesetzt.
+  #   Kopplung: node64-geoblock legt die node64-Sperrliste jede Minute in <Daten>/node64-sperren.txt ab. Wird eine
+  #   Web-Sperre in node64 aufgehoben (oder läuft dort ab), fällt binnen einer Minute auch die Firewall-Sperre weg.
   #   Private IPs und SPERR_AUSNAHMEN (z. B. eigene Server) werden nie gesperrt.
   #   Befehle: docker exec node64-sperrwatch sperren-liste | entsperren <IP>      Log: docker logs node64-sperrwatch
   #
@@ -1675,14 +1688,28 @@ services:
         touch /zustand/sperren.txt; now=$$(date +%s); n=0
         while read -r ip b a; do [ -n "$$b" ] && [ "$$b" -gt "$$now" ] && NICHT_MERKEN=1 sperren "$$ip" "$$b" "$$a" && n=$$((n+1)); done < /zustand/sperren.txt
         echo "node64-sperrwatch: $$n gespeicherte Sperre(n) aktiv" >&2
-        ( while :; do now=$$(date +%s)
+        ( set +e; while :; do now=$$(date +%s)   # Fehler einzelner Prüfungen dürfen die Schleife nicht beenden
             awk -v now="$$now" '$$2 > now' /zustand/sperren.txt > /zustand/sperren.neu && mv /zustand/sperren.neu /zustand/sperren.txt
             for t in iptables ip6tables; do
               $$t -S DOCKER-USER 2>/dev/null | grep "sperrwatch bis=" | while read -r r; do
                 b=$$(echo "$$r" | sed -n 's/.*sperrwatch bis=\([0-9]*\).*/\1/p')
                 [ -n "$$b" ] && [ "$$b" -le "$$now" ] && eval "$$t $$(echo "$$r" | sed 's/^-A /-D /')" && echo "Sperre abgelaufen: $$r" >&2
               done
-            done; sleep 60; done ) &
+            done
+            # Kopplung an node64: Web-Sperren, die node64 bestätigt hatte und die dort nicht mehr stehen (entsperrt
+            # oder abgelaufen), auch in der Firewall aufheben. Sperrt node64 eine IP gar nicht, bleibt die Firewall-Sperre.
+            L=/zustand/node64-sperren.txt B=/zustand/node64-bestaetigt.txt; touch "$$B"
+            if [ -f "$$L" ] && [ $$((now - $$(stat -c %Y "$$L"))) -lt 300 ]; then
+              while read -r ip b a; do
+                [ "$$a" = web ] || continue
+                if grep -qxF -- "$$ip" "$$L"; then grep -qxF -- "$$ip" "$$B" || echo "$$ip" >> "$$B"
+                elif grep -qxF -- "$$ip" "$$B"; then
+                  entsperren "$$ip" >/dev/null 2>&1 && echo "In node64 entsperrt: $$ip – Firewall-Sperre aufgehoben" >&2
+                fi
+              done < /zustand/sperren.txt
+              awk 'NR == FNR { s[$$1] = 1; next } ($$1 in s)' /zustand/sperren.txt "$$B" > "$$B.neu" && mv "$$B.neu" "$$B"
+            fi
+            sleep 60; done ) &
         echo "node64-sperrwatch: FTP/SFTP/SMB-Sperre ab $$SPERR_MAX Fehlversuchen in $$SPERR_FENSTER_MIN min für $$SPERR_STD h, Ports $$SPERR_PORTS, Dienste $$SPERR_DIENSTE → $$SPERR_ZIEL" >&2
         touch /tmp/leer
         ( {

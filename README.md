@@ -71,6 +71,9 @@ alpine-Image mit conntrack/iptables) und läuft auf amd64 und arm64.
 - *FTP/SFTP/SMB hinter node64-Streams:* siehe [Passwortsperre für FTP, SFTP und SMB](#passwortsperre-für-ftp-sftp-und-smb-datei-server).
 - Sperren stehen in `DOCKER-USER` (iptables/ip6tables), laufen von selbst ab und überstehen Neustarts
   (`SPERRWATCH_DATA/sperren.txt`). Private IPs und `SPERR_AUSNAHMEN` werden nie gesperrt.
+- *Kopplung mit node64:* node64-geoblock legt die node64-Sperrliste (Node 1) jede Minute in
+  `SPERRWATCH_DATA/node64-sperren.txt` ab. Wird eine Web-Sperre in node64 aufgehoben (oder läuft dort ab), hebt
+  sperrwatch binnen einer Minute auch seine Firewall-Sperre auf. Sperrt node64 eine IP gar nicht, bleibt sie bestehen.
 - Befehle: `docker exec node64-sperrwatch sperren-liste` und `docker exec node64-sperrwatch entsperren <IP>`.
 - Braucht `network_mode: host` und `NET_ADMIN` (Firewall, conntrack), alle anderen Rechte sind abgegeben.
 
