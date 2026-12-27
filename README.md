@@ -353,7 +353,10 @@ node64-sperrwatch holt die **echte Client-IP**:
    den der Datei-Server sieht. sperrwatch verknüpft beides (der Reihe nach, mehrdeutige Fälle zählen nicht).
 2. Auf dem Datei-Server meldet [`datei-server/sperrwatch-melder`](datei-server/) jede fehlgeschlagene Anmeldung
    (proftpd: Antwort 530, Samba: `auth_audit`) mit Quell-Port per UDP an sperrwatch.
-3. Ab `SPERR_MAX` Fehlversuchen in `SPERR_FENSTER_MIN` Minuten sperrt sperrwatch die echte IP für `SPERR_PORTS`.
+3. Ab `SPERR_MAX` Fehlversuchen in `SPERR_FENSTER_MIN` Minuten sperrt sperrwatch die echte IP – mit
+   `SPERR_ART=datei` (Vorgabe) nur für `SPERR_PORTS` und `SPERR_STD` Stunden, mit `SPERR_ART=web` **wie eine Web-Sperre**:
+   Meldung an den node64-Log-Sensor (die IP erscheint in der node64-Sperrliste und lässt sich dort freigeben),
+   Sperre aller Dienste für `LOGIN_SPERRE_STD` Stunden; die Freigabe in node64 hebt auch die Firewall-Sperre auf.
 
 **Einrichtung auf dem Datei-Server** (Debian/Ubuntu, als root):
 ```bash

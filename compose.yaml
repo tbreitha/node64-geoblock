@@ -1544,7 +1544,8 @@ services:
   #     Fehlversuche meldet der Datei-Server per UDP (datei-server/sperrwatch-melder: proftpd ExtendedLog 530 – bei SFTP mit Zusatzspalte „sftp“ – und
   #     Samba auth_audit) an SPERR_UDP_BIND:SPERR_UDP_PORT; angenommen wird nur von SPERR_MELDER.
   #     Ab SPERR_MAX Fehlversuchen in SPERR_FENSTER_MIN min: DROP in DOCKER-USER (iptables/ip6tables) für SPERR_PORTS,
-  #     SPERR_STD Stunden (Kommentar „sperrwatch bis=<epoch>“, läuft von selbst ab).
+  #     SPERR_STD Stunden (Kommentar „sperrwatch bis=<epoch>“, läuft von selbst ab). Mit SPERR_ART web dagegen wie eine
+  #     Web-Sperre: Meldung an node64 (Log-Sensor), Sperre aller Dienste für LOGIN_SPERRE_STD Stunden, Freigabe in node64.
   #   Alle Sperren stehen zusätzlich in <Daten>/sperren.txt und werden nach einem Neustart wieder gesetzt.
   #   Kopplung: node64-geoblock legt die node64-Sperrliste jede Minute in <Daten>/node64-sperren.txt ab. Wird eine
   #   Web-Sperre in node64 aufgehoben (oder läuft dort ab), fällt binnen einer Minute auch die Firewall-Sperre weg.
@@ -1595,7 +1596,8 @@ services:
         Alle Logins|POST|*login*,*logon*,*signin*,*sign-in*,*/auth*,*/session*,*/token*,*authenticate*|401,403|${LOGIN_AUSNAHMEN:-}
       SPERR_MAX: "${SPERR_MAX:-3}"                 # Datei-Dienste: Fehlversuche …
       SPERR_FENSTER_MIN: "${SPERR_FENSTER_MIN:-1440}"      # … in so vielen Minuten (24 h) → Sperre
-      SPERR_STD: "${SPERR_STD:-168}"               # Sperrdauer in Stunden (1 Woche)
+      SPERR_STD: "${SPERR_STD:-168}"               # Sperrdauer in Stunden bei SPERR_ART datei (1 Woche)
+      SPERR_ART: "${SPERR_ART:-datei}"               # web = wie eine Web-Sperre (an node64 melden, alle Dienste, LOGIN_SPERRE_STD h); datei = nur SPERR_PORTS
       SPERR_ZIEL: "${SPERR_ZIEL:-}"   # Datei-Server (Ziel der node64-Streams)
       SPERR_DIENSTE: "${SPERR_DIENSTE:-21=21,845=445}" # Stream-Port=Ziel-Port
       SPERR_PORTS: "${SPERR_PORTS:-21,845}"
@@ -1710,7 +1712,7 @@ services:
               awk 'NR == FNR { s[$$1] = 1; next } ($$1 in s)' /zustand/sperren.txt "$$B" > "$$B.neu" && mv "$$B.neu" "$$B"
             fi
             sleep 60; done ) &
-        echo "node64-sperrwatch: FTP/SFTP/SMB-Sperre ab $$SPERR_MAX Fehlversuchen in $$SPERR_FENSTER_MIN min für $$SPERR_STD h, Ports $$SPERR_PORTS, Dienste $$SPERR_DIENSTE → $$SPERR_ZIEL" >&2
+        echo "node64-sperrwatch: FTP/SFTP/SMB-Sperre ab $$SPERR_MAX Fehlversuchen in $$SPERR_FENSTER_MIN min, Art $${SPERR_ART:-datei} ($$SPERR_STD h bei datei, $${LOGIN_SPERRE_STD:-720} h + node64 bei web), Ports $$SPERR_PORTS, Dienste $$SPERR_DIENSTE → $$SPERR_ZIEL" >&2
         touch /tmp/leer
         ( {
           conntrack -E -e NEW -p tcp -o timestamp -f ipv4 2>/dev/null | awk '{ print "C " $$0; fflush() }' &
@@ -1721,7 +1723,8 @@ services:
           fi
           wait
         } | awk -v max="$$SPERR_MAX" -v fen="$$SPERR_FENSTER_MIN" -v std="$$SPERR_STD" -v ziel="$$SPERR_ZIEL" -v tun="$$SPERR_TUNNEL" \
-                -v paar="$$SPERR_PAAR_SEK" -v dienste="$$SPERR_DIENSTE" -v ausn=" $$SPERR_AUSNAHMEN " '
+                -v paar="$$SPERR_PAAR_SEK" -v dienste="$$SPERR_DIENSTE" -v ausn=" $$SPERR_AUSNAHMEN " \
+                -v modus="$${SPERR_ART:-datei}" -v out=/out/proxy64-logins.log -v burst="$${SENSOR_BURST:-10}" -v lstd="$${LOGIN_SPERRE_STD:-720}" '
         function priv(ip) { ip = tolower(ip); return ip ~ /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|f[cd]|fe80:|::1$$)/ }
         function melde(s) { print s > "/dev/stderr"; fflush("/dev/stderr") }
         BEGIN { c = split(dienste, D, ","); for (i = 1; i <= c; i++) { split(D[i], x, "="); L[x[1]] = x[2]; Zp[x[2]] = x[1] } }
@@ -1733,7 +1736,13 @@ services:
           k = 0; neu = ""; c = split(Z[ip], T, " "); for (j = 1; j <= c; j++) if (t - T[j] < fen * 60) { neu = neu " " T[j]; k++ }
           Z[ip] = neu " " t; k++
           melde(sprintf("Fehlversuch %s: %s (Benutzer %s) %d/%d in %d min", art, ip, u, k, max, fen))
-          if (k >= max) { bis = t + std * 3600; delete Z[ip]
+          if (k >= max && modus == "web") {               # wie eine Web-Sperre: an node64 melden + alles sperren
+            bis = t + lstd * 3600; delete Z[ip]
+            for (j = 0; j < burst; j++) printf "%s - - %s \"POST /login HTTP/1.1\" 401 0 \"-\" \"node64-loginwatch\"\n", ip, strftime("[%d/%b/%Y:%H:%M:%S %z]", t) >> out
+            fflush(out)
+            if (system("sperren " ip " " bis " web") == 0) melde(sprintf("SPERRE: %s für %d h (alle Dienste, an node64 gemeldet; Auslöser %s) bis %s", ip, lstd, art, strftime("%d.%m.%Y %H:%M", bis)))
+            else melde("SPERRE FEHLGESCHLAGEN: " ip) }
+          else if (k >= max) { bis = t + std * 3600; delete Z[ip]
             if (system("sperren " ip " " bis) == 0) melde(sprintf("SPERRE: %s für %d h (FTP/SFTP/SMB) bis %s", ip, std, strftime("%d.%m.%Y %H:%M", bis)))
             else melde("SPERRE FEHLGESCHLAGEN: " ip) } }
         $$1 == "C" {
