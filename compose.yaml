@@ -1235,7 +1235,7 @@ services:
             const r = await fetch('data/' + encodeURIComponent(q.id) + '.json', { cache: 'no-store' });
             if (!r.ok) throw new Error('HTTP ' + r.status);
             const j = await r.json();
-            DATEN[q.id] = { minute: j.minute, stunden: j.stunden || 1, running: j.running, rows: (j.results || []).map(x => Object.assign({ t: Date.parse(x.ts) }, x)).sort((a, b) => a.t - b.t) };
+            DATEN[q.id] = { minute: j.minute, stunden: j.stunden || 1, running: j.running, rows: (j.results || []).map(x => Object.assign({ t: Date.parse(x.ts) }, x, x.error || (typeof x.down === 'number' && typeof x.up === 'number') ? {} : { error: 'kein Ergebnis' })).sort((a, b) => a.t - b.t) };
           } catch (e) {
             DATEN[q.id] = { err: 'Messstelle nicht erreichbar (' + e.message + ')', rows: [] };
           }
